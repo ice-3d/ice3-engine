@@ -16,6 +16,8 @@ export {
 
 export interface WebGL2InstanceEntry {
   readonly vertexArray: WebGLVertexArrayObject;
+  /** Geometry the VAO's vertex buffers and index counts were built for. */
+  readonly geometry: ICEGeometry;
   readonly matrixBuffer: WebGLBuffer;
   readonly opacityBuffer: WebGLBuffer;
   readonly semanticBuffer: WebGLBuffer;
@@ -89,62 +91,70 @@ export class WebGL2InstanceCache {
     this.active.add(batch.id);
     const geometry = geometryCache.retain(gl, batch.geometry);
     const existing = this.entries.get(batch.id);
-    if (existing) {
+    if (existing && existing.geometry !== batch.geometry) {
+      // The batch id names the same meshes but their geometry was swapped
+      // (a pool slot changing model): the cached VAO still points at the old
+      // vertex buffers, so rebuild the entry for the new geometry.
+      this.deleteEntry(existing);
+      this.entries.delete(batch.id);
+    }
+    const reusable = this.entries.get(batch.id);
+    if (reusable) {
       const instanceCount = batch.semanticIds.length;
-      if (existing.instanceCount !== instanceCount) {
-        this.uploadAll(gl, existing, batch);
-        return existing;
+      if (reusable.instanceCount !== instanceCount) {
+        this.uploadAll(gl, reusable, batch);
+        return reusable;
       }
 
       const matrixRange = changedFloatRange(
-        existing.matrixSnapshot,
+        reusable.matrixSnapshot,
         batch.instanceMatrices,
       );
       const opacityRange = changedFloatRange(
-        existing.opacitySnapshot,
+        reusable.opacitySnapshot,
         batch.instanceOpacity,
       );
       const semanticRange = changedUintRange(
-        existing.semanticSnapshot,
+        reusable.semanticSnapshot,
         batch.semanticIndices,
       );
       if (!matrixRange && !opacityRange && !semanticRange) {
         this.stats.skippedBatches += 1;
-        return existing;
+        return reusable;
       }
 
-      gl.bindBuffer(gl.ARRAY_BUFFER, existing.matrixBuffer);
+      gl.bindBuffer(gl.ARRAY_BUFFER, reusable.matrixBuffer);
       if (matrixRange) {
         this.uploadRange(
           gl,
-          existing.matrixBuffer,
+          reusable.matrixBuffer,
           batch.instanceMatrices,
           matrixRange,
         );
-        existing.matrixSnapshot = batch.instanceMatrices.slice();
+        reusable.matrixSnapshot = batch.instanceMatrices.slice();
       }
-      gl.bindBuffer(gl.ARRAY_BUFFER, existing.opacityBuffer);
+      gl.bindBuffer(gl.ARRAY_BUFFER, reusable.opacityBuffer);
       if (opacityRange) {
         this.uploadRange(
           gl,
-          existing.opacityBuffer,
+          reusable.opacityBuffer,
           batch.instanceOpacity,
           opacityRange,
         );
-        existing.opacitySnapshot = batch.instanceOpacity.slice();
+        reusable.opacitySnapshot = batch.instanceOpacity.slice();
       }
-      gl.bindBuffer(gl.ARRAY_BUFFER, existing.semanticBuffer);
+      gl.bindBuffer(gl.ARRAY_BUFFER, reusable.semanticBuffer);
       if (semanticRange) {
         this.uploadRange(
           gl,
-          existing.semanticBuffer,
+          reusable.semanticBuffer,
           batch.semanticIndices,
           semanticRange,
         );
-        existing.semanticSnapshot = batch.semanticIndices.slice();
+        reusable.semanticSnapshot = batch.semanticIndices.slice();
       }
       gl.bindBuffer(gl.ARRAY_BUFFER, null);
-      return existing;
+      return reusable;
     }
 
     const vertexArray = gl.createVertexArray();
@@ -228,6 +238,7 @@ export class WebGL2InstanceCache {
 
     const entry: WebGL2InstanceEntry = {
       vertexArray,
+      geometry: batch.geometry,
       matrixBuffer,
       opacityBuffer,
       semanticBuffer,
