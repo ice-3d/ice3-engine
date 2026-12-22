@@ -17,7 +17,10 @@ import {
   type ICEMatrix4Tuple,
 } from '@ice3/core';
 import { collectRenderables } from '../src/Renderables.js';
-import { collectInstanceBatches } from '../src/InstanceBatch.js';
+import {
+  collectInstanceBatches,
+  renderablesOutsideInstanceBatches,
+} from '../src/InstanceBatch.js';
 
 const translation = (
   x: number,
@@ -138,21 +141,41 @@ test('a lone mesh carries the same matrix through the standalone path', () => {
   expect(read()[14]).toBe(-2);
 });
 
-test('opacity is per instance, so fading one mesh does not split the batch', () => {
-  const { scene, plots } = sceneWithPlots(3);
+test('fading meshes leave the opaque batch so solid siblings keep depth writes', () => {
+  const { scene, plots } = sceneWithPlots(4);
 
-  const batches = collectInstanceBatches(collectRenderables(scene));
-  expect(batches).toHaveLength(1);
-  expect([...batches[0]!.instanceOpacity]).toEqual([1, 1, 1]);
+  const solid = collectInstanceBatches(collectRenderables(scene));
+  expect(solid).toHaveLength(1);
+  expect([...solid[0]!.instanceOpacity]).toEqual([1, 1, 1, 1]);
 
-  // Fading used to require a material, and a material is part of the batching
-  // key: one fading mesh would have turned one draw call into three.
+  // A batch carrying any opacity below 1 goes through the blended pass, which
+  // writes no depth: opaque members drawn there lose their hidden surfaces and
+  // render inside-out for the frame. Split the fading meshes into their own
+  // blended batch; fading siblings still share one draw call.
   plots[1]!.opacity = 0.35;
-  const faded = collectInstanceBatches(collectRenderables(scene));
-  expect(faded).toHaveLength(1);
-  expect(faded[0]!.meshIds).toEqual(['plot-0', 'plot-1', 'plot-2']);
-  expect(faded[0]!.instanceOpacity[1]).toBeCloseTo(0.35, 5);
-  expect(faded[0]!.instanceOpacity[0]).toBe(1);
+  plots[3]!.opacity = 0.35;
+  const mixed = collectInstanceBatches(collectRenderables(scene));
+  expect(mixed).toHaveLength(2);
+  const opaque = mixed.find((batch) => batch.meshIds.includes('plot-0'))!;
+  const faded = mixed.find((batch) => batch.meshIds.includes('plot-1'))!;
+  expect(opaque.meshIds).toEqual(['plot-0', 'plot-2']);
+  expect([...opaque.instanceOpacity]).toEqual([1, 1]);
+  expect(faded.meshIds).toEqual(['plot-1', 'plot-3']);
+  expect([...faded.instanceOpacity].map((value) => Math.round(value * 100)))
+    .toEqual([35, 35]);
+  expect(new Set(mixed.map((batch) => batch.id)).size).toBe(2);
+});
+
+test('a lone fading mesh falls back to the standalone path', () => {
+  const { scene, plots } = sceneWithPlots(3);
+  plots[1]!.opacity = 0.35;
+  const renderables = collectRenderables(scene);
+  const batches = collectInstanceBatches(renderables);
+  expect(batches).toHaveLength(1);
+  expect(batches[0]!.meshIds).toEqual(['plot-0', 'plot-2']);
+  expect(
+    renderablesOutsideInstanceBatches(renderables, batches).map((entry) => entry.id),
+  ).toEqual(['plot-1']);
 });
 
 test('opacity is clamped to 0..1', () => {
@@ -166,6 +189,15 @@ test('opacity is clamped to 0..1', () => {
   scene.addChild(low);
   scene.addChild(nan);
 
-  expect([...collectInstanceBatches(collectRenderables(scene))[0]!.instanceOpacity])
-    .toEqual([1, 0, 1]);
+  const renderables = collectRenderables(scene);
+  const batches = collectInstanceBatches(renderables);
+  expect(batches).toHaveLength(1);
+  expect(batches[0]!.meshIds).toEqual(['high', 'nan']);
+  expect([...batches[0]!.instanceOpacity]).toEqual([1, 1]);
+  // The zero-opacity mesh is fully clamped and takes the standalone path,
+  // where it is drawn as a blended single mesh with opacity 0.
+  expect(
+    renderablesOutsideInstanceBatches(renderables, batches)
+      .map((entry) => [entry.id, entry.opacity]),
+  ).toEqual([['low', 0]]);
 });

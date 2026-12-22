@@ -221,6 +221,37 @@ test('full uploads when the instance count changes', () => {
   expect(cache.uploadStats.fullUploads).toBe(1);
 });
 
+test('rebuilds the cached entry when the same batch id swaps geometry', () => {
+  const first = triangleGeometry('pool-car');
+  const second = new ICEIndexedGeometry({
+    id: 'pool-bus',
+    positions: new Float32Array([
+      0, 0, 0,
+      1, 0, 0,
+      0, 1, 0,
+      1, 1, 0,
+    ]),
+    indices: new Uint16Array([0, 1, 2, 2, 1, 3]),
+  });
+  const material = new ICEBasicMaterial({ color: '#ffb000' });
+  const calls: UploadCall[] = [];
+  const gl = recordingWebGL2(calls);
+  const cache = new WebGL2InstanceCache();
+  const firstBatch = { ...instanceBatch(first, material, [0, 4]), id: 'instance:traffic-0' };
+  cache.retain(gl, fakeGeometryCache(first), firstBatch);
+  cache.beginFrame();
+  calls.length = 0;
+  const swapped = { ...instanceBatch(second, material, [0, 4]), id: 'instance:traffic-0' };
+
+  const entry = cache.retain(gl, fakeGeometryCache(second), swapped);
+
+  // The old VAO held the first geometry's vertex buffers and triangle count;
+  // it must be discarded rather than reused for the new geometry.
+  expect(entry?.triangleCount).toBe(6);
+  expect(calls.filter((call) => call.kind === 'data')).toHaveLength(3);
+  expect(cache.uploadStats.fullUploads).toBe(1);
+});
+
 test('uploads only opacity when opacity changes', () => {
   const geometry = triangleGeometry('cache-opacity');
   const material = new ICEBasicMaterial({ color: '#ffb000' });

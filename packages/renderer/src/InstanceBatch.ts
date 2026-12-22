@@ -22,44 +22,65 @@ export function collectInstanceBatches(
   output: ICEInstanceBatch[] = [],
 ): readonly ICEInstanceBatch[] {
   output.length = 0;
-  const byGeometry = new Map<
+  // A batch that carries any mesh with opacity below 1 is drawn in the blended
+  // pass, which cannot write depth. Opaque siblings must not ride along: with
+  // no depth writes their far faces overwrite the near ones and they render
+  // inside-out. Keep opaque and fading meshes in separate batches.
+  const buckets = new Map<
     ICEGeometry,
-    Map<ICEBasicMaterial, ICEGeometryRenderable[]>
+    Map<ICEBasicMaterial, {
+      opaque: ICEGeometryRenderable[];
+      fading: ICEGeometryRenderable[];
+    }>
   >();
   for (const renderable of renderables) {
-    const byMaterial = byGeometry.get(renderable.mesh.geometry)
-      ?? new Map<ICEBasicMaterial, ICEGeometryRenderable[]>();
-    const group = byMaterial.get(renderable.mesh.material) ?? [];
-    group.push(renderable);
+    const byMaterial = buckets.get(renderable.mesh.geometry)
+      ?? new Map<ICEBasicMaterial, {
+        opaque: ICEGeometryRenderable[];
+        fading: ICEGeometryRenderable[];
+      }>();
+    const group = byMaterial.get(renderable.mesh.material)
+      ?? { opaque: [], fading: [] };
+    if (renderable.opacity < 0.999) group.fading.push(renderable);
+    else group.opaque.push(renderable);
     byMaterial.set(renderable.mesh.material, group);
-    byGeometry.set(renderable.mesh.geometry, byMaterial);
+    buckets.set(renderable.mesh.geometry, byMaterial);
   }
-  for (const [geometry, byMaterial] of byGeometry) {
+  const emit = (
+    geometry: ICEGeometry,
+    material: ICEBasicMaterial,
+    group: ICEGeometryRenderable[],
+    suffix: string,
+  ): void => {
+    if (group.length < 2) return;
+    const instanceMatrices = new Float32Array(group.length * 16);
+    const instanceOpacity = new Float32Array(group.length);
+    const semanticIndices = new Uint32Array(group.length);
+    for (let index = 0; index < group.length; index += 1) {
+      instanceMatrices.set(group[index]!.worldMatrix, index * 16);
+      instanceOpacity[index] = group[index]!.opacity;
+      semanticIndices[index] = index;
+    }
+    output.push({
+      id: `instance:${group[0]!.id}${suffix}`,
+      geometry,
+      material,
+      instanceMatrices,
+      instanceOpacity,
+      semanticIds: group.map((renderable) => renderable.mesh.selectionId),
+      semanticIndices,
+      meshIds: group.map((renderable) => renderable.id),
+      materialKey: [
+        material.color,
+        material.edgeColor ?? '',
+        material.shading ?? '',
+      ].join(':'),
+    });
+  };
+  for (const [geometry, byMaterial] of buckets) {
     for (const [material, group] of byMaterial) {
-      if (group.length < 2) continue;
-      const instanceMatrices = new Float32Array(group.length * 16);
-      const instanceOpacity = new Float32Array(group.length);
-      const semanticIndices = new Uint32Array(group.length);
-      for (let index = 0; index < group.length; index += 1) {
-        instanceMatrices.set(group[index]!.worldMatrix, index * 16);
-        instanceOpacity[index] = group[index]!.opacity;
-        semanticIndices[index] = index;
-      }
-      output.push({
-        id: `instance:${group[0]!.id}`,
-        geometry,
-        material,
-        instanceMatrices,
-        instanceOpacity,
-        semanticIds: group.map((renderable) => renderable.mesh.selectionId),
-        semanticIndices,
-        meshIds: group.map((renderable) => renderable.id),
-        materialKey: [
-          material.color,
-          material.edgeColor ?? '',
-          material.shading ?? '',
-        ].join(':'),
-      });
+      emit(geometry, material, group.opaque, '');
+      emit(geometry, material, group.fading, ':fade');
     }
   }
   return output;
