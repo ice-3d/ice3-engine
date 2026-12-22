@@ -51,6 +51,13 @@ server。
 - 检查实例数据是否重复上传时读取 `renderer.instanceUploads` 与
   `renderer.instanceUploadBytes`。静态批次首帧后应为 0；变化的批次只应提交变化范围。
   零上传不代表零 draw call，也不能代替 Scene revision 或像素验证。
+- **实例不透明度会决定整批走哪条通道。** 一个实例批里只要有一帧 `opacity < 0.999`，整批就会被
+  放进混合通道（`blend` 开、`depthMask(false)`）；`collectInstanceBatches` 因此按不透明度把同一
+  (geometry, material) 分组成不透明批与 `:fade` 淡出批，避免不透明兄弟实例在无深度写入的混合通道里
+  变成内翻/透视。新增逐实例淡入淡出时不要绕过这个分桶，也不要把半透明材质当作淡出手段。
+- **实例缓存条目与几何绑定。** `WebGL2InstanceCache` 的 entry 记录批量 `geometry`，同一 batch id
+  命中但几何已换（如对象池槽位换模型）时会删除旧 entry 并重建 VAO；不要只按 id 复用顶点缓冲。
+- 检查实例数据是否重复上传时读取 `renderer.instanceUploads` 与
 - WebGPU 和 WebGL2 性能比较使用 `npm run benchmark:renderers`；不要以单机结果声明通用性能结论。
 - Benchmark 的 `Collect`、`Prepare`、`Encode` 和 `Submit` 列分别表示 Scene 收集、
   上传准备、命令编码和队列提交；以中位数和 p95 一起判断回归。
