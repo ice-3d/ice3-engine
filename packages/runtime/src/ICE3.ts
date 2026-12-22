@@ -148,6 +148,7 @@ export class ICE3 extends ICEEventDispatcher {
   private clipPlane: readonly [number, number, number, number] = [0, 0, 0, 0];
   private viewport: ICEViewport = { x: 0, y: 0, width: 1, height: 1 };
   private dpr = 1;
+  private maxPixelRatio = Number.POSITIVE_INFINITY;
   private frameId = 0;
   private renderPending = false;
   private lastFrameAt = 0;
@@ -338,6 +339,25 @@ export class ICE3 extends ICEEventDispatcher {
     this.assertActive();
     this.backend.setShadows?.(enabled);
     this.requestRender('shadows');
+    return this;
+  }
+
+  /**
+   * Cap the device pixel ratio used for the WebGL canvas and 2D overlay.
+   * Zoomed-out far-LOD views do not show HiDPI detail, so capping a Retina
+   * display to 1x cuts the fragment budget fourfold without visible loss.
+   * Pass Infinity to restore the native device pixel ratio.
+   */
+  setMaxPixelRatio(cap: number): this {
+    const next = Number.isFinite(cap)
+      ? Math.max(0.5, Math.min(4, cap))
+      : Number.POSITIVE_INFINITY;
+    if (next !== this.maxPixelRatio) {
+      this.maxPixelRatio = next;
+      if (this.state === 'initialized' || this.state === 'running' || this.state === 'stopped') {
+        this.resize();
+      }
+    }
     return this;
   }
 
@@ -602,7 +622,7 @@ export class ICE3 extends ICEEventDispatcher {
     const bounds = this.host.getBoundingClientRect();
     const width = Math.max(1, Math.round(bounds.width || this.host.clientWidth));
     const height = Math.max(1, Math.round(bounds.height || this.host.clientHeight));
-    this.dpr = window.devicePixelRatio || 1;
+    this.dpr = Math.min(window.devicePixelRatio || 1, this.maxPixelRatio);
     this.viewport = { x: 0, y: 0, width, height };
     this.backend.resize(this.viewport, this.dpr);
     this.overlayCanvas.width = Math.round(width * this.dpr);
